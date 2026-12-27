@@ -1,4 +1,11 @@
 
+from sqlalchemy import func
+
+from app.database.database import get_session
+from app.database.models import Track, Genre, TrackGenre
+
+from app.ui.library import LibraryPage
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -136,7 +143,7 @@ class MainWindow(QMainWindow):
 
         pages = [
             ("▦   Dashboard", self.create_dashboard),
-            ("♫   My Library", self.create_placeholder_page),
+            ("♫   My Library", LibraryPage),
             ("◈   Genre Explorer", self.create_placeholder_page),
             ("☷   Classification Review", self.create_placeholder_page),
             ("▤   Playlist Studio", self.create_placeholder_page),
@@ -189,6 +196,7 @@ class MainWindow(QMainWindow):
 
     def create_dashboard(self):
         page = QWidget()
+
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(24)
@@ -204,22 +212,26 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(description)
 
+        # Dashboard statistics
         stats_layout = QHBoxLayout()
         stats_layout.setSpacing(16)
 
+        self.stat_values = {}
+
         stats = [
-            ("TOTAL TRACKS", "0"),
-            ("GENRES FOUND", "0"),
-            ("CLASSIFIED", "0%"),
-            ("NEEDS REVIEW", "0"),
+            ("tracks", "TOTAL TRACKS", "0"),
+            ("genres", "GENRES FOUND", "0"),
+            ("classified", "CLASSIFIED", "0%"),
+            ("review", "NEEDS REVIEW", "0"),
         ]
 
-        for label, value in stats:
-            card = self.create_stat_card(label, value)
+        for key, label, value in stats:
+            card = self.create_stat_card(label, value, key)
             stats_layout.addWidget(card)
 
         layout.addLayout(stats_layout)
 
+        # Getting Started card
         activity_card = QFrame()
         activity_card.setObjectName("content_card")
 
@@ -246,9 +258,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(activity_card)
         layout.addStretch()
 
+        # Load actual statistics from the database
+        self.refresh_dashboard_stats()
+
         return page
 
-    def create_stat_card(self, label, value):
+    def create_stat_card(self, label, value, key):
         card = QFrame()
         card.setObjectName("stat_card")
         card.setMinimumHeight(115)
@@ -262,20 +277,52 @@ class MainWindow(QMainWindow):
         number = QLabel(value)
         number.setObjectName("stat_value")
 
+        self.stat_values[key] = number
+
         layout.addWidget(title)
         layout.addWidget(number)
 
         return card
 
+    def refresh_dashboard_stats(self):
+        with get_session() as session:
+            total_tracks = session.query(
+                func.count(Track.id)
+            ).scalar() or 0
+
+            total_genres = session.query(
+                func.count(Genre.id)
+            ).scalar() or 0
+
+            classified_tracks = session.query(
+                func.count(func.distinct(TrackGenre.track_id))
+            ).filter(
+                TrackGenre.status == "approved"
+            ).scalar() or 0
+
+            needs_review = total_tracks - classified_tracks
+
+            percentage = (
+                round((classified_tracks / total_tracks) * 100)
+                if total_tracks else 0
+            )
+
+        self.stat_values["tracks"].setText(str(total_tracks))
+        self.stat_values["genres"].setText(str(total_genres))
+        self.stat_values["classified"].setText(f"{percentage}%")
+        self.stat_values["review"].setText(str(needs_review))
+
     def create_placeholder_page(self):
         page = QWidget()
+
         layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         title = QLabel("Coming Soon")
         title.setObjectName("page_title")
 
         description = QLabel(
-            "This section will be developed in a future milestone."
+            "This section is currently under development."
         )
         description.setObjectName("muted")
 
