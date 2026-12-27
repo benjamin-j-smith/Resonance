@@ -5,6 +5,7 @@ from app.database.database import get_session
 from app.database.models import Track, Genre, TrackGenre
 
 from app.ui.library import LibraryPage
+from app.ui.genre_explorer import GenreExplorerPage
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -144,7 +145,7 @@ class MainWindow(QMainWindow):
         pages = [
             ("▦   Dashboard", self.create_dashboard),
             ("♫   My Library", LibraryPage),
-            ("◈   Genre Explorer", self.create_placeholder_page),
+            ("◈   Genre Explorer", GenreExplorerPage),
             ("☷   Classification Review", self.create_placeholder_page),
             ("▤   Playlist Studio", self.create_placeholder_page),
         ]
