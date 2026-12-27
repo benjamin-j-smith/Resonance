@@ -1,0 +1,286 @@
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QMainWindow,
+    QWidget,
+    QHBoxLayout,
+    QVBoxLayout,
+    QLabel,
+    QPushButton,
+    QFrame,
+    QStackedWidget,
+)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("Resonance")
+        self.resize(1200, 760)
+        self.setMinimumSize(1000, 650)
+
+        self.setStyleSheet("""
+            QMainWindow {
+                background-color: #111318;
+            }
+
+            QWidget {
+                color: #F1F3F5;
+                font-family: "Inter", "Segoe UI", sans-serif;
+                font-size: 14px;
+            }
+
+            QLabel#brand {
+                font-size: 24px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+
+            QLabel#subtitle {
+                color: #858B98;
+                font-size: 12px;
+            }
+
+            QLabel#page_title {
+                font-size: 28px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+
+            QLabel#muted {
+                color: #858B98;
+            }
+
+            QFrame#sidebar {
+                background-color: #191C23;
+                border-right: 1px solid #292D36;
+            }
+
+            QPushButton#nav_button {
+                background-color: transparent;
+                color: #A5AAB5;
+                text-align: left;
+                border: none;
+                border-radius: 8px;
+                padding: 12px 14px;
+                font-size: 14px;
+            }
+
+            QPushButton#nav_button:hover {
+                background-color: #252A34;
+                color: #FFFFFF;
+            }
+
+            QPushButton#nav_button:checked {
+                background-color: #233D32;
+                color: #58D68D;
+                font-weight: 600;
+            }
+
+            QFrame#stat_card {
+                background-color: #1B1F27;
+                border: 1px solid #2A2F39;
+                border-radius: 12px;
+            }
+
+            QLabel#stat_value {
+                font-size: 28px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+
+            QFrame#content_card {
+                background-color: #1B1F27;
+                border: 1px solid #2A2F39;
+                border-radius: 12px;
+            }
+        """)
+
+        self.setup_ui()
+
+    def setup_ui(self):
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+
+        main_layout = QHBoxLayout(central_widget)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        self.create_sidebar(main_layout)
+        self.create_content(main_layout)
+
+    def create_sidebar(self, parent_layout):
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(240)
+
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(18, 28, 18, 20)
+        sidebar_layout.setSpacing(10)
+
+        brand = QLabel("♫ Resonance")
+        brand.setObjectName("brand")
+
+        subtitle = QLabel("YOUR MUSIC, ORGANIZED")
+        subtitle.setObjectName("subtitle")
+
+        sidebar_layout.addWidget(brand)
+        sidebar_layout.addWidget(subtitle)
+        sidebar_layout.addSpacing(30)
+
+        self.navigation = QStackedWidget()
+        self.navigation.setObjectName("navigation")
+
+        self.nav_buttons = []
+
+        pages = [
+            ("▦   Dashboard", self.create_dashboard),
+            ("♫   My Library", self.create_placeholder_page),
+            ("◈   Genre Explorer", self.create_placeholder_page),
+            ("☷   Classification Review", self.create_placeholder_page),
+            ("▤   Playlist Studio", self.create_placeholder_page),
+        ]
+
+        for index, (label, page_creator) in enumerate(pages):
+            button = QPushButton(label)
+            button.setObjectName("nav_button")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+            button.clicked.connect(
+                lambda checked=False, i=index: self.change_page(i)
+            )
+
+            sidebar_layout.addWidget(button)
+            self.nav_buttons.append(button)
+
+            page = page_creator()
+            self.navigation.addWidget(page)
+
+        sidebar_layout.addStretch()
+
+        footer = QLabel("RESONANCE  •  EARLY DEVELOPMENT")
+        footer.setObjectName("subtitle")
+        footer.setWordWrap(True)
+
+        sidebar_layout.addWidget(footer)
+
+        parent_layout.addWidget(sidebar)
+
+        self.nav_buttons[0].setChecked(True)
+
+    def create_content(self, parent_layout):
+        content_container = QWidget()
+
+        content_layout = QVBoxLayout(content_container)
+        content_layout.setContentsMargins(36, 32, 36, 28)
+
+        self.navigation.setParent(content_container)
+        content_layout.addWidget(self.navigation)
+
+        parent_layout.addWidget(content_container, 1)
+
+    def change_page(self, index):
+        self.navigation.setCurrentIndex(index)
+
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+
+    def create_dashboard(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(24)
+
+        title = QLabel("Dashboard")
+        title.setObjectName("page_title")
+
+        description = QLabel(
+            "An overview of your music library and classification progress."
+        )
+        description.setObjectName("muted")
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+
+        stats_layout = QHBoxLayout()
+        stats_layout.setSpacing(16)
+
+        stats = [
+            ("TOTAL TRACKS", "0"),
+            ("GENRES FOUND", "0"),
+            ("CLASSIFIED", "0%"),
+            ("NEEDS REVIEW", "0"),
+        ]
+
+        for label, value in stats:
+            card = self.create_stat_card(label, value)
+            stats_layout.addWidget(card)
+
+        layout.addLayout(stats_layout)
+
+        activity_card = QFrame()
+        activity_card.setObjectName("content_card")
+
+        activity_layout = QVBoxLayout(activity_card)
+        activity_layout.setContentsMargins(24, 24, 24, 24)
+        activity_layout.setSpacing(12)
+
+        activity_title = QLabel("Getting Started")
+        activity_title.setStyleSheet(
+            "font-size: 18px; font-weight: 600; color: #FFFFFF;"
+        )
+
+        activity_description = QLabel(
+            "Your music library hasn't been imported yet. "
+            "Connect your Spotify account when integration is ready "
+            "to begin organizing your music."
+        )
+        activity_description.setObjectName("muted")
+        activity_description.setWordWrap(True)
+
+        activity_layout.addWidget(activity_title)
+        activity_layout.addWidget(activity_description)
+
+        layout.addWidget(activity_card)
+        layout.addStretch()
+
+        return page
+
+    def create_stat_card(self, label, value):
+        card = QFrame()
+        card.setObjectName("stat_card")
+        card.setMinimumHeight(115)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 18, 18, 18)
+
+        title = QLabel(label)
+        title.setObjectName("subtitle")
+
+        number = QLabel(value)
+        number.setObjectName("stat_value")
+
+        layout.addWidget(title)
+        layout.addWidget(number)
+
+        return card
+
+    def create_placeholder_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("Coming Soon")
+        title.setObjectName("page_title")
+
+        description = QLabel(
+            "This section will be developed in a future milestone."
+        )
+        description.setObjectName("muted")
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addStretch()
+
+        return page
