@@ -1,12 +1,16 @@
 
+from PySide6.QtCore import Qt
+
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QHeaderView,
+    QPushButton,
 )
 
 from app.database.database import get_session
@@ -61,11 +65,25 @@ class GenreExplorerPage(QWidget):
 
         layout.addWidget(self.search_input)
 
-        # Genre count
+        # Genre count and refresh controls
+        header_layout = QHBoxLayout()
+
         self.genre_count_label = QLabel("0 genres")
         self.genre_count_label.setObjectName("muted")
 
-        layout.addWidget(self.genre_count_label)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.load_genres)
+        self.refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        header_layout.addWidget(self.genre_count_label)
+        header_layout.addStretch()
+        header_layout.addWidget(self.refresh_button)
+
+        layout.addLayout(header_layout)
+
+        # Main browser layout
+        browser_layout = QHBoxLayout()
+        browser_layout.setSpacing(16)
 
         # Genre hierarchy
         self.genre_tree = QTreeWidget()
@@ -117,7 +135,119 @@ class GenreExplorerPage(QWidget):
             }
         """)
 
-        layout.addWidget(self.genre_tree)
+        self.genre_tree.itemSelectionChanged.connect(
+            self.show_genre_details
+        )
+
+        browser_layout.addWidget(self.genre_tree, 2)
+
+        # Genre details panel
+        details_panel = QWidget()
+        details_layout = QVBoxLayout(details_panel)
+        details_layout.setContentsMargins(16, 12, 16, 12)
+        details_layout.setSpacing(14)
+
+        details_panel.setStyleSheet("""
+            QWidget {
+                background-color: #1B1F27;
+                border: 1px solid #2A2F39;
+                border-radius: 10px;
+            }
+        """)
+
+        details_title = QLabel("GENRE DETAILS")
+        details_title.setStyleSheet("""
+            color: #858B98;
+            font-size: 11px;
+            font-weight: 600;
+            background: transparent;
+            border: none;
+        """)
+
+        self.detail_name = QLabel("Select a genre")
+        self.detail_name.setStyleSheet("""
+            color: #FFFFFF;
+            font-size: 20px;
+            font-weight: 600;
+            background: transparent;
+            border: none;
+        """)
+        self.detail_name.setWordWrap(True)
+
+        self.detail_parent = QLabel("Parent: None")
+        self.detail_parent.setObjectName("muted")
+
+        self.detail_count = QLabel("0 tracks")
+        self.detail_count.setObjectName("muted")
+
+        tracks_heading = QLabel("ASSIGNED TRACKS")
+        tracks_heading.setStyleSheet("""
+            color: #858B98;
+            font-size: 11px;
+            font-weight: 600;
+            background: transparent;
+            border: none;
+        """)
+
+        self.track_list = QTreeWidget()
+        self.track_list.setColumnCount(1)
+        self.track_list.setHeaderLabels(["TRACK"])
+
+        self.track_list.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+
+        self.track_list.setStyleSheet("""
+            QTreeWidget {
+                background-color: #191C23;
+                border: 1px solid #2A2F39;
+                border-radius: 8px;
+                color: #F1F3F5;
+            }
+
+            QTreeWidget::item {
+                padding: 8px;
+                border-bottom: 1px solid #2A2F39;
+            }
+
+            QHeaderView::section {
+                background-color: #191C23;
+                color: #858B98;
+                border: none;
+                padding: 8px;
+            }
+        """)
+
+        self.track_empty_label = QLabel(
+            "No tracks assigned to this genre yet."
+        )
+        self.track_empty_label.setObjectName("muted")
+        self.track_empty_label.setWordWrap(True)
+
+        details_layout.addWidget(details_title)
+        details_layout.addWidget(self.detail_name)
+        details_layout.addWidget(self.detail_parent)
+        details_layout.addWidget(self.detail_count)
+        details_layout.addSpacing(10)
+        details_layout.addWidget(tracks_heading)
+        details_layout.addWidget(self.track_empty_label)
+        details_layout.addWidget(self.track_list, 1)
+
+        browser_layout.addWidget(details_panel, 1)
+
+        # Empty state
+        self.empty_state = QLabel(
+            "No genres found yet.\n\n"
+            "Genres will appear automatically as your music "
+            "library is imported and classified."
+        )
+
+        self.empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_state.setObjectName("muted")
+        self.empty_state.setMinimumHeight(180)
+
+        layout.addWidget(self.empty_state)
+        layout.addLayout(browser_layout, 1)
 
     def load_genres(self):
         self.genre_tree.clear()
@@ -129,7 +259,6 @@ class GenreExplorerPage(QWidget):
 
             items = {}
 
-            # Create a tree item for every genre.
             for genre in genres:
                 track_count = len(genre.track_links)
 
@@ -138,11 +267,14 @@ class GenreExplorerPage(QWidget):
                     str(track_count),
                 ])
 
-                item.setData(0, 256, genre.id)
+                item.setData(
+                    0,
+                    Qt.ItemDataRole.UserRole,
+                    genre.id,
+                )
 
                 items[genre.id] = item
 
-            # Connect each genre to its parent.
             for genre in genres:
                 item = items[genre.id]
 
@@ -157,7 +289,74 @@ class GenreExplorerPage(QWidget):
             f"{total_genres} genres"
         )
 
+        self.genre_tree.setVisible(total_genres > 0)
+        self.empty_state.setVisible(total_genres == 0)
+
         self.genre_tree.expandAll()
+        self.show_genre_details()
+        self.filter_genres(self.search_input.text())
+
+    def show_genre_details(self):
+        selected_items = self.genre_tree.selectedItems()
+
+        self.track_list.clear()
+
+        if not selected_items:
+            self.detail_name.setText("Select a genre")
+            self.detail_parent.setText("Parent: None")
+            self.detail_count.setText("0 tracks")
+            self.track_empty_label.setVisible(True)
+            self.track_list.setVisible(False)
+            return
+
+        genre_id = selected_items[0].data(
+            0,
+            Qt.ItemDataRole.UserRole,
+        )
+
+        with get_session() as session:
+            genre = session.get(Genre, genre_id)
+
+            if genre is None:
+                return
+
+            genre_name = genre.name
+            parent_name = (
+                genre.parent.name if genre.parent else "None"
+            )
+
+            tracks = []
+
+            for link in genre.track_links:
+                track = link.track
+
+                artist_names = ", ".join(
+                    artist.name for artist in track.artists
+                )
+
+                tracks.append(
+                    (track.title, artist_names)
+                )
+
+        self.detail_name.setText(genre_name)
+        self.detail_parent.setText(
+            f"Parent: {parent_name}"
+        )
+
+        self.detail_count.setText(
+            f"{len(tracks)} tracks assigned"
+        )
+
+        for track_name, artist_name in tracks:
+            item = QTreeWidgetItem([
+                f"{track_name} — {artist_name}"
+            ])
+            self.track_list.addTopLevelItem(item)
+
+        has_tracks = len(tracks) > 0
+
+        self.track_empty_label.setVisible(not has_tracks)
+        self.track_list.setVisible(has_tracks)
 
     def filter_genres(self, search_text):
         search_text = search_text.casefold().strip()
