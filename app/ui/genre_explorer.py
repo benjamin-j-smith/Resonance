@@ -73,7 +73,9 @@ class GenreExplorerPage(QWidget):
 
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.load_genres)
-        self.refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
 
         header_layout.addWidget(self.genre_count_label)
         header_layout.addStretch()
@@ -180,6 +182,11 @@ class GenreExplorerPage(QWidget):
         self.detail_count = QLabel("0 tracks")
         self.detail_count.setObjectName("muted")
 
+        self.detail_total_count = QLabel(
+            "0 unique tracks across this genre and subgenres"
+        )
+        self.detail_total_count.setObjectName("muted")
+
         tracks_heading = QLabel("ASSIGNED TRACKS")
         tracks_heading.setStyleSheet("""
             color: #858B98;
@@ -228,6 +235,7 @@ class GenreExplorerPage(QWidget):
         details_layout.addWidget(self.detail_name)
         details_layout.addWidget(self.detail_parent)
         details_layout.addWidget(self.detail_count)
+        details_layout.addWidget(self.detail_total_count)
         details_layout.addSpacing(10)
         details_layout.addWidget(tracks_heading)
         details_layout.addWidget(self.track_empty_label)
@@ -259,6 +267,7 @@ class GenreExplorerPage(QWidget):
 
             items = {}
 
+            # Create a tree item for every genre.
             for genre in genres:
                 track_count = len(genre.track_links)
 
@@ -275,6 +284,7 @@ class GenreExplorerPage(QWidget):
 
                 items[genre.id] = item
 
+            # Connect each genre to its parent.
             for genre in genres:
                 item = items[genre.id]
 
@@ -301,10 +311,15 @@ class GenreExplorerPage(QWidget):
 
         self.track_list.clear()
 
+        # Reset details when nothing is selected.
         if not selected_items:
             self.detail_name.setText("Select a genre")
             self.detail_parent.setText("Parent: None")
             self.detail_count.setText("0 tracks")
+            self.detail_total_count.setText(
+                "0 unique tracks across this genre and subgenres"
+            )
+
             self.track_empty_label.setVisible(True)
             self.track_list.setVisible(False)
             return
@@ -321,10 +336,32 @@ class GenreExplorerPage(QWidget):
                 return
 
             genre_name = genre.name
+
             parent_name = (
                 genre.parent.name if genre.parent else "None"
             )
 
+            # Collect unique tracks from this genre and descendants.
+            family_track_ids = set()
+            visited_genre_ids = set()
+
+            def collect_family_tracks(current_genre):
+                if current_genre.id in visited_genre_ids:
+                    return
+
+                visited_genre_ids.add(current_genre.id)
+
+                for link in current_genre.track_links:
+                    family_track_ids.add(link.track_id)
+
+                for child_genre in current_genre.subgenres:
+                    collect_family_tracks(child_genre)
+
+            collect_family_tracks(genre)
+
+            total_family_tracks = len(family_track_ids)
+
+            # Collect tracks directly assigned to this genre.
             tracks = []
 
             for link in genre.track_links:
@@ -338,19 +375,37 @@ class GenreExplorerPage(QWidget):
                     (track.title, artist_names)
                 )
 
+        # Update genre information.
         self.detail_name.setText(genre_name)
+
         self.detail_parent.setText(
             f"Parent: {parent_name}"
         )
 
+        # Direct track count with correct singular/plural grammar.
+        track_count = len(tracks)
+        track_label = "track" if track_count == 1 else "tracks"
+
         self.detail_count.setText(
-            f"{len(tracks)} tracks assigned"
+            f"{track_count} {track_label}"
         )
 
+        # Family track count with correct singular/plural grammar.
+        family_label = (
+            "track" if total_family_tracks == 1 else "tracks"
+        )
+
+        self.detail_total_count.setText(
+            f"{total_family_tracks} unique {family_label} "
+            "across this genre and subgenres"
+        )
+
+        # Populate assigned tracks.
         for track_name, artist_name in tracks:
             item = QTreeWidgetItem([
                 f"{track_name} — {artist_name}"
             ])
+
             self.track_list.addTopLevelItem(item)
 
         has_tracks = len(tracks) > 0
