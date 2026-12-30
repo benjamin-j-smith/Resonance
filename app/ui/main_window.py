@@ -6,6 +6,8 @@ from app.database.models import Track, Genre, TrackGenre
 
 from app.ui.library import LibraryPage
 from app.ui.genre_explorer import GenreExplorerPage
+from app.ui.classification_review import ClassificationReviewPage
+from app.ui.playlist_studio import PlaylistStudioPage
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -146,8 +148,8 @@ class MainWindow(QMainWindow):
             ("▦   Dashboard", self.create_dashboard),
             ("♫   My Library", LibraryPage),
             ("◈   Genre Explorer", GenreExplorerPage),
-            ("☷   Classification Review", self.create_placeholder_page),
-            ("▤   Playlist Studio", self.create_placeholder_page),
+            ("☷   Classification Review", ClassificationReviewPage),
+            ("▤   Playlist Studio", PlaylistStudioPage),
         ]
 
         for index, (label, page_creator) in enumerate(pages):
@@ -195,6 +197,25 @@ class MainWindow(QMainWindow):
         for i, button in enumerate(self.nav_buttons):
             button.setChecked(i == index)
 
+        if index == 0:
+            self.refresh_dashboard_stats()
+
+        elif index == 3:
+            self.navigation.widget(3).load_queue()
+
+        elif index == 4:
+            self.navigation.widget(4).load_playlists()
+
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+
+        if index == 0:
+            self.refresh_dashboard_stats()
+
+        elif index == 3:
+            self.navigation.widget(3).load_queue()
+
+
     def create_dashboard(self):
         page = QWidget()
 
@@ -232,7 +253,7 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(stats_layout)
 
-        # Getting Started card
+        # Library overview card
         activity_card = QFrame()
         activity_card.setObjectName("content_card")
 
@@ -240,15 +261,17 @@ class MainWindow(QMainWindow):
         activity_layout.setContentsMargins(24, 24, 24, 24)
         activity_layout.setSpacing(12)
 
-        activity_title = QLabel("Getting Started")
+        activity_title = QLabel("Your Music Library")
         activity_title.setStyleSheet(
             "font-size: 18px; font-weight: 600; color: #FFFFFF;"
         )
 
         activity_description = QLabel(
-            "Your music library hasn't been imported yet. "
-            "Connect your Spotify account when integration is ready "
-            "to begin organizing your music."
+            "Your Spotify playlists have been imported into Resonance. "
+            "Explore your collection in My Library, browse your genre "
+            "hierarchy in Genre Explorer, and manage your playlists in "
+            "Playlist Studio. As metadata is enriched, you can review "
+            "and approve genre classifications in Classification Review."
         )
         activity_description.setObjectName("muted")
         activity_description.setWordWrap(True)
@@ -263,6 +286,7 @@ class MainWindow(QMainWindow):
         self.refresh_dashboard_stats()
 
         return page
+
 
     def create_stat_card(self, label, value, key):
         card = QFrame()
