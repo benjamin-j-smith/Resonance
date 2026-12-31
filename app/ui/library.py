@@ -1,4 +1,3 @@
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget,
@@ -6,13 +5,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
+    QMessageBox,
 )
 
 from app.database.database import get_session
-from app.database.models import Track
+from app.database.models import Track, TrackMetadataLookup
+from app.services.discogs import DiscogsService
+from app.services.discogs_enrichment import DiscogsEnrichmentService
+from app.services.discogs_processor import DiscogsMetadataProcessor
 
 
 class LibraryPage(QWidget):
@@ -66,22 +70,53 @@ class LibraryPage(QWidget):
         search_layout.addWidget(self.search_input)
         layout.addLayout(search_layout)
 
+        # Track actions
+        action_layout = QHBoxLayout()
+
+        self.enrich_button = QPushButton("Enrich Selected Track")
+        self.enrich_button.setMinimumHeight(38)
+        self.enrich_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.enrich_button.clicked.connect(self.enrich_selected_track)
+
+        self.clear_selection_button = QPushButton("Clear Selection")
+        self.clear_selection_button.setMinimumHeight(38)
+        self.clear_selection_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.clear_selection_button.clicked.connect(
+            self.clear_track_selection
+        )
+
+        self.enrichment_status_label = QLabel(
+            "Select a track to enrich its metadata."
+        )
+        self.enrichment_status_label.setObjectName("muted")
+
+        action_layout.addWidget(self.enrich_button)
+        action_layout.addWidget(self.clear_selection_button)
+        action_layout.addWidget(self.enrichment_status_label)
+        action_layout.addStretch()
+
+        layout.addLayout(action_layout)
+
         # Track count
         self.track_count_label = QLabel("0 tracks")
         self.track_count_label.setObjectName("muted")
-
         layout.addWidget(self.track_count_label)
 
         # Music table
         self.track_table = QTableWidget()
 
-        self.track_table.setColumnCount(5)
+        self.track_table.setColumnCount(6)
         self.track_table.setHorizontalHeaderLabels([
             "TRACK",
             "ARTIST",
             "ALBUM",
             "GENRE",
-            "STATUS",
+            "CLASSIFICATION",
+            "METADATA",
         ])
 
         self.track_table.setEditTriggers(
@@ -132,6 +167,12 @@ class LibraryPage(QWidget):
 
         layout.addWidget(self.track_table)
 
+        self.track_table.itemSelectionChanged.connect(
+            self.update_enrich_button_state
+        )
+
+        self.enrich_button.setEnabled(False)
+
     def load_tracks(self):
         self.track_table.setRowCount(0)
 
@@ -153,6 +194,15 @@ class LibraryPage(QWidget):
                     link.status.title() for link in track.genres
                 })) or "Unclassified"
 
+                metadata = track.metadata_lookup
+
+                if metadata is None:
+                    metadata_status = "Not Searched"
+                else:
+                    metadata_status = metadata.status.replace(
+                        "_", " "
+                    ).title()
+
                 row = self.track_table.rowCount()
                 self.track_table.insertRow(row)
 
@@ -162,6 +212,7 @@ class LibraryPage(QWidget):
                     track.album_name or "Unknown Album",
                     genres,
                     statuses,
+                    metadata_status,
                 ]
 
                 for column, value in enumerate(values):
@@ -171,13 +222,128 @@ class LibraryPage(QWidget):
                         & ~Qt.ItemFlag.ItemIsEditable
                     )
 
-                    self.track_table.setItem(
-                        row, column, item
-                    )
+                    if column == 0:
+                        item.setData(
+                            Qt.ItemDataRole.UserRole,
+                            track.id,
+                        )
+
+                    self.track_table.setItem(row, column, item)
 
         self.track_count_label.setText(
             f"{self.track_table.rowCount()} tracks"
         )
+
+        self.update_enrich_button_state()
+
+    def update_enrich_button_state(self):
+        has_selection = bool(self.track_table.selectedItems())
+
+        self.enrich_button.setEnabled(has_selection)
+
+        if has_selection:
+            self.enrichment_status_label.setText(
+                "Ready to enrich selected track."
+            )
+        else:
+            self.enrichment_status_label.setText(
+                "Select a track to enrich its metadata."
+            )
+
+    def clear_track_selection(self):
+        self.track_table.clearSelection()
+        self.track_table.setCurrentCell(-1, -1)
+        self.update_enrich_button_state()
+
+    def enrich_selected_track(self):
+        row = self.track_table.currentRow()
+
+        if row < 0:
+            QMessageBox.warning(
+                self,
+                "No Track Selected",
+                "Please select a track first.",
+            )
+            return
+
+        item = self.track_table.item(row, 0)
+
+        if item is None:
+            return
+
+        track_id = item.data(Qt.ItemDataRole.UserRole)
+
+        session = get_session()
+        discogs = None
+
+        try:
+            metadata = session.query(
+                TrackMetadataLookup
+            ).filter_by(track_id=track_id).first()
+
+            if metadata and metadata.status == "matched":
+                QMessageBox.information(
+                    self,
+                    "Already Enriched",
+                    "This track has already been successfully "
+                    "matched with Discogs.",
+                )
+                return
+
+            self.enrich_button.setEnabled(False)
+            self.enrichment_status_label.setText(
+                "Searching Discogs..."
+            )
+
+            session.close()
+            session = None
+
+            discogs = DiscogsService()
+            enrichment = DiscogsEnrichmentService(discogs)
+
+            result = enrichment.enrich_track(track_id)
+
+            if result["status"] == "matched":
+                saved = DiscogsMetadataProcessor.save_track_suggestions(
+                    track_id,
+                    result["metadata"],
+                )
+
+                QMessageBox.information(
+                    self,
+                    "Enrichment Complete",
+                    f"Track: {result['track']}\n"
+                    f"Release: {result['release']}\n"
+                    f"Match confidence: {result['score']:.0%}\n\n"
+                    f"Suggestions created: {saved['created']}\n"
+                    f"Already existing: {saved['existing']}",
+                )
+
+            else:
+                QMessageBox.information(
+                    self,
+                    "Enrichment Result",
+                    f"Track: {result['track']}\n"
+                    f"Status: {result['status']}",
+                )
+
+            self.load_tracks()
+
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Enrichment Error",
+                str(exc),
+            )
+
+        finally:
+            if session is not None:
+                session.close()
+
+            if discogs is not None:
+                discogs.close()
+
+            self.update_enrich_button_state()
 
     def filter_tracks(self, search_text):
         search_text = search_text.casefold().strip()
