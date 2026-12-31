@@ -17,8 +17,6 @@ class DiscogsMetadataProcessor:
 
     @classmethod
     def normalize_label(cls, label: str):
-        """Normalize a genre or style label."""
-
         if not label or not isinstance(label, str):
             return None
 
@@ -27,29 +25,36 @@ class DiscogsMetadataProcessor:
         if not label:
             return None
 
-        return cls.GENRE_ALIASES.get(
-            label.casefold(),
-            label,
-        )
+        return cls.GENRE_ALIASES.get(label.casefold(), label)
+
+    @classmethod
+    def unique_labels(cls, labels):
+        result = []
+        seen = set()
+
+        for label in labels:
+            if not label:
+                continue
+
+            key = label.casefold()
+
+            if key not in seen:
+                seen.add(key)
+                result.append(label)
+
+        return result
 
     @classmethod
     def process_release(cls, release: dict):
-        """Extract useful metadata from a Discogs release."""
+        genres = [
+            cls.normalize_label(label)
+            for label in release.get("genres") or []
+        ]
 
-        genres = []
-        styles = []
-
-        for label in release.get("genres") or []:
-            normalized = cls.normalize_label(label)
-
-            if normalized:
-                genres.append(normalized)
-
-        for label in release.get("styles") or []:
-            normalized = cls.normalize_label(label)
-
-            if normalized:
-                styles.append(normalized)
+        styles = [
+            cls.normalize_label(label)
+            for label in release.get("styles") or []
+        ]
 
         return {
             "release_id": release.get("id"),
@@ -71,25 +76,7 @@ class DiscogsMetadataProcessor:
         }
 
     @staticmethod
-    def unique_labels(labels):
-        """Remove duplicate labels without changing their order."""
-
-        result = []
-        seen = set()
-
-        for label in labels:
-            key = label.casefold()
-
-            if key not in seen:
-                seen.add(key)
-                result.append(label)
-
-        return result
-
-    @staticmethod
     def normalize_track_title(title: str):
-        """Normalize titles for basic track matching."""
-
         return "".join(
             character.casefold()
             for character in title
@@ -97,8 +84,24 @@ class DiscogsMetadataProcessor:
         )
 
     @classmethod
+    def get_or_create_genre(cls, session, name, parent=None):
+        """Find or create a genre without changing existing hierarchy."""
+
+        genre = session.query(Genre).filter_by(name=name).first()
+
+        if genre is None:
+            genre = Genre(
+                name=name,
+                parent=parent,
+            )
+            session.add(genre)
+            session.flush()
+
+        return genre
+
+    @classmethod
     def save_track_suggestions(cls, track_id: int, metadata: dict):
-        """Save Discogs genre suggestions for a verified track."""
+        """Save verified Discogs genres and styles as pending suggestions."""
 
         session = get_session()
 
@@ -123,24 +126,46 @@ class DiscogsMetadataProcessor:
                     "No suggestions were saved."
                 )
 
-            labels = cls.unique_labels(
-                metadata.get("genres", [])
-                + metadata.get("styles", [])
-            )
-
             created = 0
             existing = 0
+            suggestions = []
 
-            for label in labels:
-                genre = session.query(Genre).filter_by(
-                    name=label
-                ).first()
+            for genre_name in cls.unique_labels(
+                metadata.get("genres", [])
+            ):
+                parent = cls.get_or_create_genre(
+                    session,
+                    genre_name,
+                )
 
-                if genre is None:
-                    genre = Genre(name=label)
-                    session.add(genre)
-                    session.flush()
+                if parent.parent_id is not None:
+                    # Existing subgenres are preserved as they are.
+                    pass
 
+                suggestions.append(parent)
+
+                for style_name in cls.unique_labels(
+                    metadata.get("styles", [])
+                ):
+                    child = cls.get_or_create_genre(
+                        session,
+                        style_name,
+                        parent=parent,
+                    )
+
+                    # Do not attach an existing genre to a new parent.
+                    if child.parent_id is not None and child.parent_id != parent.id:
+                        continue
+
+                    suggestions.append(child)
+
+            # Remove duplicate genre IDs across multiple parent categories.
+            unique_suggestions = {
+                genre.id: genre
+                for genre in suggestions
+            }
+
+            for genre in unique_suggestions.values():
                 assignment = session.query(TrackGenre).filter_by(
                     track_id=track.id,
                     genre_id=genre.id,
@@ -150,16 +175,17 @@ class DiscogsMetadataProcessor:
                     existing += 1
                     continue
 
-                assignment = TrackGenre(
-                    track_id=track.id,
-                    genre_id=genre.id,
-                    confidence=None,
-                    source="discogs",
-                    status="pending",
-                    is_primary=False,
+                session.add(
+                    TrackGenre(
+                        track_id=track.id,
+                        genre_id=genre.id,
+                        confidence=None,
+                        source="discogs",
+                        status="pending",
+                        is_primary=False,
+                    )
                 )
 
-                session.add(assignment)
                 created += 1
 
             session.commit()
@@ -168,7 +194,10 @@ class DiscogsMetadataProcessor:
                 "track": track.title,
                 "created": created,
                 "existing": existing,
-                "genres": labels,
+                "genres": [
+                    genre.name
+                    for genre in unique_suggestions.values()
+                ],
             }
 
         except Exception:

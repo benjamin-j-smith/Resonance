@@ -1,62 +1,62 @@
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-from app.database.database import initialize_database, get_session
-from app.database.models import Track, Artist, Genre, TrackGenre
+from app.database.models import Base, Artist, Track, Genre, TrackGenre
 
 
 def test_database():
-    initialize_database()
+    """Test database relationships using an isolated temporary database."""
 
-    with get_session() as session:
-        # Create a sample artist.
-        artist = Artist(
-            spotify_id="sample_artist_001",
-            name="Example Artist",
-        )
+    engine = create_engine("sqlite:///:memory:")
 
-        # Create a sample track.
-        track = Track(
-            spotify_id="sample_track_001",
-            title="Midnight Drive",
-            album_name="After Hours",
-            duration_ms=210000,
-        )
+    TestingSession = sessionmaker(
+        bind=engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
 
-        # Connect the artist to the track.
-        track.artists.append(artist)
+    Base.metadata.create_all(bind=engine)
 
-        # Create a sample genre.
-        genre = Genre(name="Synthwave")
+    try:
+        with TestingSession() as session:
+            artist = Artist(
+                spotify_id="sample_artist_001",
+                name="Example Artist",
+            )
 
-        # Connect the track to its genre.
-        classification = TrackGenre(
-            genre=genre,
-            confidence=0.95,
-            source="manual",
-            status="approved",
-            is_primary=True,
-        )
+            track = Track(
+                spotify_id="sample_track_001",
+                title="Midnight Drive",
+                album_name="After Hours",
+                duration_ms=210000,
+            )
 
-        track.genres.append(classification)
+            genre = Genre(name="Synthwave")
 
-        # Save everything.
-        session.add(track)
-        session.commit()
+            track.artists.append(artist)
 
-        print("Sample track saved successfully!")
+            classification = TrackGenre(
+                genre=genre,
+                confidence=0.95,
+                source="manual",
+                status="approved",
+                is_primary=True,
+            )
 
-        # Retrieve the track.
-        saved_track = session.query(Track).filter_by(
-            spotify_id="sample_track_001"
-        ).first()
+            track.genres.append(classification)
 
-        print(f"Track: {saved_track.title}")
-        print(f"Artist: {saved_track.artists[0].name}")
-        print(f"Genre: {saved_track.genres[0].genre.name}")
-        print(
-            f"Classification confidence: "
-            f"{saved_track.genres[0].confidence}"
-        )
+            session.add(track)
+            session.commit()
 
+            saved_track = session.query(Track).filter_by(
+                spotify_id="sample_track_001"
+            ).one()
 
-if __name__ == "__main__":
-    test_database()
+            assert saved_track.title == "Midnight Drive"
+            assert saved_track.artists[0].name == "Example Artist"
+            assert saved_track.genres[0].genre.name == "Synthwave"
+            assert saved_track.genres[0].status == "approved"
+
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
