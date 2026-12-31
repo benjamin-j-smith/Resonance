@@ -3,3 +3,4 @@ SQLAlchemy
 pydantic
 httpx
 pytest
+python-dotenv
