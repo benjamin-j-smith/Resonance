@@ -1,4 +1,3 @@
-
 from sqlalchemy import func
 
 from app.database.database import get_session
@@ -9,7 +8,9 @@ from app.ui.genre_explorer import GenreExplorerPage
 from app.ui.classification_review import ClassificationReviewPage
 from app.ui.playlist_studio import PlaylistStudioPage
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
+
+from app.services.spotify import SpotifyService
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -21,6 +22,44 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
+class SpotifyAuthWorker(QThread):
+    """Handle Spotify authentication without freezing the UI."""
+
+    connected = Signal(str)
+    failed = Signal(str)
+    not_connected = Signal()
+
+    def __init__(self, restore_only=False):
+        super().__init__()
+        self.restore_only = restore_only
+
+    def run(self):
+        service = None
+
+        try:
+            service = SpotifyService()
+
+            if self.restore_only:
+                if not service.refresh_token:
+                    self.not_connected.emit()
+                    return
+
+                service.refresh_access_token()
+                user = service.get_current_user()
+
+            else:
+                user = service.authenticate()
+
+            self.connected.emit(
+                user.get("display_name", "Spotify user")
+            )
+
+        except Exception as error:
+            self.failed.emit(str(error))
+
+        finally:
+            if service:
+                service.close()
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -108,6 +147,10 @@ class MainWindow(QMainWindow):
         """)
 
         self.setup_ui()
+        
+        self.spotify_worker = None
+
+        self.check_spotify_connection()
 
     def setup_ui(self):
         central_widget = QWidget()
@@ -206,15 +249,6 @@ class MainWindow(QMainWindow):
         elif index == 4:
             self.navigation.widget(4).load_playlists()
 
-        for i, button in enumerate(self.nav_buttons):
-            button.setChecked(i == index)
-
-        if index == 0:
-            self.refresh_dashboard_stats()
-
-        elif index == 3:
-            self.navigation.widget(3).load_queue()
-
 
     def create_dashboard(self):
         page = QWidget()
@@ -280,6 +314,52 @@ class MainWindow(QMainWindow):
         activity_layout.addWidget(activity_description)
 
         layout.addWidget(activity_card)
+
+        # Spotify connection card
+        spotify_card = QFrame()
+        spotify_card.setObjectName("content_card")
+
+        spotify_layout = QVBoxLayout(spotify_card)
+        spotify_layout.setContentsMargins(24, 24, 24, 24)
+        spotify_layout.setSpacing(14)
+
+        spotify_title = QLabel("Spotify Connection")
+        spotify_title.setStyleSheet(
+            "font-size: 18px; font-weight: 600; color: #FFFFFF;"
+        )
+
+        self.spotify_status = QLabel("Checking Spotify connection...")
+        self.spotify_status.setObjectName("muted")
+
+        button_layout = QHBoxLayout()
+        button_layout.setSpacing(10)
+
+        self.spotify_connect_button = QPushButton("Connect Spotify")
+        self.spotify_connect_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.spotify_connect_button.clicked.connect(
+            self.connect_spotify
+        )
+
+        self.spotify_disconnect_button = QPushButton("Disconnect")
+        self.spotify_disconnect_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.spotify_disconnect_button.clicked.connect(
+            self.disconnect_spotify
+        )
+        self.spotify_disconnect_button.setEnabled(False)
+
+        button_layout.addWidget(self.spotify_connect_button)
+        button_layout.addWidget(self.spotify_disconnect_button)
+        button_layout.addStretch()
+
+        spotify_layout.addWidget(spotify_title)
+        spotify_layout.addWidget(self.spotify_status)
+        spotify_layout.addLayout(button_layout)
+
+        layout.addWidget(spotify_card)
         layout.addStretch()
 
         # Load actual statistics from the database
@@ -356,3 +436,139 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         return page
+
+
+    def check_spotify_connection(self):
+        """Check whether a saved Spotify connection can be restored."""
+
+        self.spotify_status.setText(
+            "Checking saved Spotify connection..."
+        )
+
+        self.start_spotify_worker(restore_only=True)
+
+    def start_spotify_worker(self, restore_only=False):
+        """Start Spotify authentication in the background."""
+
+        if (
+            self.spotify_worker is not None
+            and self.spotify_worker.isRunning()
+        ):
+            return
+
+        self.spotify_connect_button.setEnabled(False)
+        self.spotify_disconnect_button.setEnabled(False)
+
+        self.spotify_worker = SpotifyAuthWorker(
+            restore_only=restore_only
+        )
+
+        self.spotify_worker.connected.connect(
+            self.spotify_connected
+        )
+
+        self.spotify_worker.failed.connect(
+            self.spotify_connection_failed
+        )
+
+        self.spotify_worker.not_connected.connect(
+            self.spotify_not_connected
+        )
+
+        self.spotify_worker.finished.connect(
+            self.spotify_worker_finished
+        )
+
+        self.spotify_worker.start()
+
+    def connect_spotify(self):
+        """Connect or reauthorize the Spotify account."""
+
+        self.spotify_status.setText(
+            "Connecting to Spotify..."
+        )
+
+        self.start_spotify_worker(restore_only=False)
+
+    def spotify_connected(self, username):
+        """Update the Dashboard after successful authentication."""
+
+        self.spotify_status.setText(
+            f"Connected to Spotify as {username}"
+        )
+
+        self.spotify_connect_button.setText(
+            "Reconnect Spotify"
+        )
+
+        self.spotify_disconnect_button.setEnabled(True)
+
+    def spotify_connection_failed(self, error):
+        """Display Spotify connection errors."""
+
+        self.spotify_status.setText(
+            f"Connection failed: {error}"
+        )
+
+        self.spotify_connect_button.setText(
+            "Connect Spotify"
+        )
+
+        self.spotify_connect_button.setEnabled(True)
+        self.spotify_disconnect_button.setEnabled(True)
+
+    def spotify_not_connected(self):
+        """Display the disconnected state."""
+
+        self.spotify_status.setText(
+            "Spotify is not connected."
+        )
+
+        self.spotify_connect_button.setText(
+            "Connect Spotify"
+        )
+
+        self.spotify_connect_button.setEnabled(True)
+        self.spotify_disconnect_button.setEnabled(False)
+
+    def spotify_worker_finished(self):
+        """Release the completed worker."""
+
+        self.spotify_worker = None
+
+        self.spotify_connect_button.setEnabled(True)
+
+    def disconnect_spotify(self):
+        """Remove saved Spotify credentials."""
+
+        if (
+            self.spotify_worker is not None
+            and self.spotify_worker.isRunning()
+        ):
+            return
+
+        service = None
+
+        try:
+            service = SpotifyService()
+            service.disconnect()
+
+            self.spotify_status.setText(
+                "Spotify has been disconnected."
+            )
+
+            self.spotify_connect_button.setText(
+                "Connect Spotify"
+            )
+
+            self.spotify_connect_button.setEnabled(True)
+            self.spotify_disconnect_button.setEnabled(False)
+
+        except Exception as error:
+            self.spotify_status.setText(
+                f"Disconnect failed: {error}"
+            )
+
+        finally:
+            if service:
+                service.close()
