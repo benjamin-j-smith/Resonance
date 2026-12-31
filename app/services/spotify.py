@@ -5,11 +5,11 @@ import threading
 import time
 import webbrowser
 
+import keyring
+import httpx
+
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlencode, urlparse, parse_qs
-from urllib.parse import urlparse
-
-import httpx
 
 from app.config import (
     SPOTIFY_CLIENT_ID,
@@ -26,6 +26,8 @@ class SpotifyService:
     TOKEN_URL = "https://accounts.spotify.com/api/token"
     API_BASE_URL = "https://api.spotify.com/v1"
 
+    KEYRING_SERVICE = "Resonance"
+
     def __init__(self):
         if not SPOTIFY_CLIENT_ID:
             raise RuntimeError("Spotify Client ID is missing.")
@@ -38,6 +40,50 @@ class SpotifyService:
 
         self.code_verifier = None
         self.state = None
+
+        self.load_saved_tokens()
+
+    def load_saved_tokens(self):
+        """Load the saved refresh token from Windows Credential Manager."""
+
+        self.refresh_token = keyring.get_password(
+            self.KEYRING_SERVICE,
+            SPOTIFY_CLIENT_ID,
+        )
+
+        return bool(self.refresh_token)
+
+    def save_refresh_token(self):
+        """Save the refresh token securely."""
+
+        if self.refresh_token:
+            keyring.set_password(
+                self.KEYRING_SERVICE,
+                SPOTIFY_CLIENT_ID,
+                self.refresh_token,
+            )
+
+    def delete_saved_tokens(self):
+        """Remove the saved refresh token."""
+
+        try:
+            keyring.delete_password(
+                self.KEYRING_SERVICE,
+                SPOTIFY_CLIENT_ID,
+            )
+        except keyring.errors.PasswordDeleteError:
+            pass
+
+        self.refresh_token = None
+        self.access_token = None
+        self.token_expires_at = 0
+
+    def disconnect(self):
+        """Disconnect Spotify and remove saved credentials."""
+
+        self.delete_saved_tokens()
+
+        return True
 
     def create_pkce_pair(self):
         """Generate PKCE verifier and challenge."""
@@ -91,12 +137,13 @@ class SpotifyService:
         return self._store_tokens(response.json())
 
     def _store_tokens(self, data):
-        """Store token information in memory."""
+        """Store tokens in memory and securely save the refresh token."""
 
         self.access_token = data["access_token"]
 
         if data.get("refresh_token"):
             self.refresh_token = data["refresh_token"]
+            self.save_refresh_token()
 
         self.token_expires_at = (
             time.time() + data["expires_in"]
@@ -129,11 +176,15 @@ class SpotifyService:
         """Ensure a valid access token is available."""
 
         if not self.access_token:
-            raise RuntimeError(
-                "Spotify authentication is required."
-            )
+            if not self.refresh_token:
+                raise RuntimeError(
+                    "Spotify authentication is required. "
+                    "Please connect your Spotify account."
+                )
 
-        if time.time() >= self.token_expires_at - 60:
+            self.refresh_access_token()
+
+        elif time.time() >= self.token_expires_at - 60:
             self.refresh_access_token()
 
     def api_request(self, endpoint, params=None):
@@ -165,19 +216,36 @@ class SpotifyService:
         return response.json()
 
     def authenticate(self, timeout=180):
-        """Open Spotify login and receive the authorization callback."""
+        """Restore an existing Spotify connection or start browser login."""
 
+        # First try to restore an existing connection.
+        if self.refresh_token:
+            try:
+                self.refresh_access_token()
+                return self.get_current_user()
+
+            except httpx.HTTPStatusError as error:
+                try:
+                    error_data = error.response.json()
+                except ValueError:
+                    error_data = {}
+
+                if error_data.get("error") != "invalid_grant":
+                    raise
+
+                # The saved refresh token is no longer valid.
+                self.delete_saved_tokens()
+
+        # No valid saved connection: perform browser authorization.
         redirect = urlparse(SPOTIFY_REDIRECT_URI)
 
         if redirect.hostname != "127.0.0.1":
-            raise RuntimeError("Spotify redirect must use 127.0.0.1.")
+            raise RuntimeError(
+                "Spotify redirect must use 127.0.0.1."
+            )
 
         callback_received = threading.Event()
         callback_data = {}
-
-        service = self
-
-        
 
         class CallbackHandler(BaseHTTPRequestHandler):
 
@@ -190,12 +258,23 @@ class SpotifyService:
 
                 params = parse_qs(request.query)
 
-                callback_data["code"] = params.get("code", [None])[0]
-                callback_data["state"] = params.get("state", [None])[0]
-                callback_data["error"] = params.get("error", [None])[0]
+                callback_data["code"] = params.get(
+                    "code", [None]
+                )[0]
+
+                callback_data["state"] = params.get(
+                    "state", [None]
+                )[0]
+
+                callback_data["error"] = params.get(
+                    "error", [None]
+                )[0]
 
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header(
+                    "Content-Type",
+                    "text/html; charset=utf-8",
+                )
                 self.end_headers()
 
                 if callback_data["code"]:
@@ -222,6 +301,7 @@ class SpotifyService:
             (redirect.hostname, redirect.port),
             CallbackHandler,
         )
+
         server.timeout = 1
 
         try:
@@ -235,6 +315,7 @@ class SpotifyService:
                 ),
                 daemon=True,
             )
+
             server_thread.start()
 
             webbrowser.open(authorization_url)
@@ -280,7 +361,6 @@ class SpotifyService:
             and time.monotonic() < deadline
         ):
             server.handle_request()
-
 
     def get_playlists(self):
         """Retrieve all playlists belonging to the current user."""
@@ -333,7 +413,6 @@ class SpotifyService:
             offset += limit
 
         return items
-
 
     def get_current_user(self):
         """Retrieve the authenticated Spotify user."""
