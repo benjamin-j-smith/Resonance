@@ -1,4 +1,7 @@
-from PySide6.QtCore import Qt
+
+import threading
+
+from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -10,6 +13,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QHeaderView,
     QMessageBox,
+    QProgressBar,
 )
 
 from app.database.database import get_session
@@ -17,11 +21,16 @@ from app.database.models import Track, TrackMetadataLookup
 from app.services.discogs import DiscogsService
 from app.services.discogs_enrichment import DiscogsEnrichmentService
 from app.services.discogs_processor import DiscogsMetadataProcessor
+from app.services.batch_enrichment_worker import BatchEnrichmentWorker
 
 
 class LibraryPage(QWidget):
     def __init__(self):
         super().__init__()
+
+        self.batch_thread = None
+        self.batch_worker = None
+        self.batch_cancel_event = None
 
         self.setup_ui()
         self.load_tracks()
@@ -70,7 +79,7 @@ class LibraryPage(QWidget):
         search_layout.addWidget(self.search_input)
         layout.addLayout(search_layout)
 
-        # Track actions
+        # Individual track actions
         action_layout = QHBoxLayout()
 
         self.enrich_button = QPushButton("Enrich Selected Track")
@@ -78,7 +87,9 @@ class LibraryPage(QWidget):
         self.enrich_button.setCursor(
             Qt.CursorShape.PointingHandCursor
         )
-        self.enrich_button.clicked.connect(self.enrich_selected_track)
+        self.enrich_button.clicked.connect(
+            self.enrich_selected_track
+        )
 
         self.clear_selection_button = QPushButton("Clear Selection")
         self.clear_selection_button.setMinimumHeight(38)
@@ -100,6 +111,95 @@ class LibraryPage(QWidget):
         action_layout.addStretch()
 
         layout.addLayout(action_layout)
+
+        # Batch enrichment controls
+        batch_title = QLabel("Library Metadata Enrichment")
+        batch_title.setStyleSheet(
+            "font-size: 15px; font-weight: 600; color: #FFFFFF;"
+        )
+        layout.addWidget(batch_title)
+
+        batch_layout = QHBoxLayout()
+
+        self.batch_enrich_button = QPushButton(
+            "Enrich Entire Library"
+        )
+        self.batch_enrich_button.setMinimumHeight(40)
+        self.batch_enrich_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.batch_enrich_button.clicked.connect(
+            self.start_batch_enrichment
+        )
+
+        self.batch_stop_button = QPushButton("Stop")
+        self.batch_stop_button.setMinimumHeight(40)
+        self.batch_stop_button.setEnabled(False)
+        self.batch_stop_button.clicked.connect(
+            self.stop_batch_enrichment
+        )
+
+        batch_layout.addWidget(self.batch_enrich_button)
+        batch_layout.addWidget(self.batch_stop_button)
+        batch_layout.addStretch()
+
+        layout.addLayout(batch_layout)
+
+        # Batch progress
+        self.batch_status_label = QLabel(
+            "Ready to enrich your library."
+        )
+        self.batch_status_label.setObjectName("muted")
+        layout.addWidget(self.batch_status_label)
+
+        self.batch_progress = QProgressBar()
+        self.batch_progress.setMinimum(0)
+        self.batch_progress.setMaximum(100)
+        self.batch_progress.setValue(0)
+        self.batch_progress.setTextVisible(True)
+        self.batch_progress.setFormat("%p%")
+        self.batch_progress.setMinimumHeight(18)
+
+        self.batch_progress.setStyleSheet("""
+            QProgressBar {
+                background-color: #1B1F27;
+                border: 1px solid #2A2F39;
+                border-radius: 7px;
+                text-align: center;
+                color: #FFFFFF;
+            }
+
+            QProgressBar::chunk {
+                background-color: #58D68D;
+                border-radius: 6px;
+            }
+        """)
+
+        layout.addWidget(self.batch_progress)
+
+        # Live batch statistics
+        stats_layout = QHBoxLayout()
+
+        self.batch_matched_label = QLabel("Matched: 0")
+        self.batch_review_label = QLabel("Needs Review: 0")
+        self.batch_no_match_label = QLabel("No Match: 0")
+        self.batch_failed_label = QLabel("Failed: 0")
+        self.batch_suggestions_label = QLabel("Suggestions: 0")
+
+        self.batch_stat_labels = [
+            self.batch_matched_label,
+            self.batch_review_label,
+            self.batch_no_match_label,
+            self.batch_failed_label,
+            self.batch_suggestions_label,
+        ]
+
+        for label in self.batch_stat_labels:
+            label.setObjectName("muted")
+            stats_layout.addWidget(label)
+
+        stats_layout.addStretch()
+        layout.addLayout(stats_layout)
 
         # Track count
         self.track_count_label = QLabel("0 tracks")
@@ -173,6 +273,10 @@ class LibraryPage(QWidget):
 
         self.enrich_button.setEnabled(False)
 
+    # ---------------------------------------------------------
+    # LIBRARY LOADING
+    # ---------------------------------------------------------
+
     def load_tracks(self):
         self.track_table.setRowCount(0)
 
@@ -230,16 +334,22 @@ class LibraryPage(QWidget):
 
                     self.track_table.setItem(row, column, item)
 
-        self.track_count_label.setText(
-            f"{self.track_table.rowCount()} tracks"
-        )
+        self.filter_tracks(self.search_input.text())
 
         self.update_enrich_button_state()
+
+    # ---------------------------------------------------------
+    # INDIVIDUAL TRACK ENRICHMENT
+    # ---------------------------------------------------------
 
     def update_enrich_button_state(self):
         has_selection = bool(self.track_table.selectedItems())
 
-        self.enrich_button.setEnabled(has_selection)
+        batch_running = self.batch_thread is not None
+
+        self.enrich_button.setEnabled(
+            has_selection and not batch_running
+        )
 
         if has_selection:
             self.enrichment_status_label.setText(
@@ -256,6 +366,9 @@ class LibraryPage(QWidget):
         self.update_enrich_button_state()
 
     def enrich_selected_track(self):
+        if self.batch_thread is not None:
+            return
+
         row = self.track_table.currentRow()
 
         if row < 0:
@@ -344,6 +457,216 @@ class LibraryPage(QWidget):
                 discogs.close()
 
             self.update_enrich_button_state()
+
+    # ---------------------------------------------------------
+    # BATCH ENRICHMENT
+    # ---------------------------------------------------------
+
+    def start_batch_enrichment(self):
+        if self.batch_thread is not None:
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Enrich Entire Library",
+            "This will search Discogs for every eligible track "
+            "in your library.\n\n"
+            "Previously matched, needs-review, and no-match tracks "
+            "will be skipped.\n\n"
+            "This process may take a considerable amount of time. "
+            "You can stop it at any time.\n\n"
+            "Start batch enrichment?",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self.batch_cancel_event = threading.Event()
+        self.batch_thread = QThread(self)
+
+        self.batch_worker = BatchEnrichmentWorker(
+            self.batch_cancel_event
+        )
+        self.batch_worker.moveToThread(self.batch_thread)
+
+        self.batch_thread.started.connect(
+            self.batch_worker.run
+        )
+
+        self.batch_worker.progress.connect(
+            self.update_batch_progress
+        )
+
+        self.batch_worker.completed.connect(
+            self.batch_completed
+        )
+
+        self.batch_worker.failed.connect(
+            self.batch_failed
+        )
+
+        self.batch_worker.completed.connect(
+            self.batch_thread.quit
+        )
+
+        self.batch_worker.failed.connect(
+            self.batch_thread.quit
+        )
+
+        self.batch_thread.finished.connect(
+            self.batch_worker.deleteLater
+        )
+
+        self.batch_thread.finished.connect(
+            self.batch_thread_finished
+        )
+
+        self.batch_thread.finished.connect(
+            self.batch_thread.deleteLater
+        )
+
+        # Reset the progress display.
+        self.batch_progress.setValue(0)
+
+        for label in self.batch_stat_labels:
+            label.setText(label.text().split(":")[0] + ": 0")
+
+        self.batch_status_label.setText(
+            "Starting batch enrichment..."
+        )
+
+        self.batch_enrich_button.setEnabled(False)
+        self.batch_stop_button.setEnabled(True)
+        self.enrich_button.setEnabled(False)
+
+        self.batch_thread.start()
+
+    def update_batch_progress(
+        self,
+        processed,
+        total,
+        results,
+    ):
+        if total > 0:
+            percentage = int((processed / total) * 100)
+        else:
+            percentage = 100
+
+        self.batch_progress.setValue(percentage)
+
+        self.batch_status_label.setText(
+            f"Processing track {processed:,} of {total:,}"
+        )
+
+        self.batch_matched_label.setText(
+            f"Matched: {results['matched']}"
+        )
+
+        self.batch_review_label.setText(
+            f"Needs Review: {results['needs_review']}"
+        )
+
+        self.batch_no_match_label.setText(
+            f"No Match: {results['no_match']}"
+        )
+
+        self.batch_failed_label.setText(
+            f"Failed: {results['failed']}"
+        )
+
+        self.batch_suggestions_label.setText(
+            f"Suggestions: {results['suggestions_created']}"
+        )
+
+    def stop_batch_enrichment(self):
+        if self.batch_cancel_event is None:
+            return
+
+        self.batch_cancel_event.set()
+
+        self.batch_stop_button.setEnabled(False)
+
+        self.batch_status_label.setText(
+            "Stopping after the current track..."
+        )
+
+    def batch_completed(self, results):
+        if results.get("cancelled"):
+            heading = "Batch Enrichment Stopped"
+            status = (
+                "The batch was stopped safely after the current track."
+            )
+        else:
+            heading = "Batch Enrichment Complete"
+            status = "All eligible tracks have been processed."
+
+        self.batch_progress.setValue(
+            int(
+                results["processed"] / results["total"] * 100
+            ) if results["total"] else 100
+        )
+
+        self.batch_status_label.setText(
+            f"{status} "
+            f"{results['processed']:,} of "
+            f"{results['total']:,} processed."
+        )
+
+        self.update_batch_progress(
+            results["processed"],
+            results["total"],
+            results,
+        )
+
+        summary = (
+            f"Processed: {results['processed']:,} / "
+            f"{results['total']:,}\n\n"
+            f"Matched: {results['matched']}\n"
+            f"Needs Review: {results['needs_review']}\n"
+            f"No Match: {results['no_match']}\n"
+            f"Failed: {results['failed']}\n"
+            f"Suggestions created: "
+            f"{results['suggestions_created']}\n"
+            f"Suggestion errors: {results['suggestion_errors']}"
+        )
+
+        QMessageBox.information(
+            self,
+            heading,
+            summary,
+        )
+
+        self.load_tracks()
+
+    def batch_failed(self, error_message):
+        self.batch_status_label.setText(
+            "Batch enrichment encountered an unexpected error."
+        )
+
+        QMessageBox.critical(
+            self,
+            "Batch Enrichment Error",
+            error_message,
+        )
+
+        self.load_tracks()
+
+    def batch_thread_finished(self):
+        self.batch_thread = None
+        self.batch_worker = None
+        self.batch_cancel_event = None
+
+        self.batch_enrich_button.setEnabled(True)
+        self.batch_stop_button.setEnabled(False)
+
+        self.update_enrich_button_state()
+
+    # ---------------------------------------------------------
+    # SEARCH / FILTER
+    # ---------------------------------------------------------
 
     def filter_tracks(self, search_text):
         search_text = search_text.casefold().strip()
